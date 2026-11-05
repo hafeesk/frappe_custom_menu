@@ -657,7 +657,7 @@ def _menu(item) -> dict:
 		m = {"key": item["key"], "title": _(lay.menu_title) if lay.menu_title else item["label"],
 			"blocks": _layout_blocks(lay), "route": item.get("route"), "header_icon": item.get("icon"), "edited": 1}
 	else:
-		m = _auto_menu(item)
+		m = _with_module_sections(_auto_menu(item), item)
 	_lazify(m["blocks"], item.get("workspace") if not item.get("members") else None)
 	return m
 
@@ -1525,6 +1525,132 @@ def _v14_landing() -> dict:
 	}
 
 
+# ----------------------------------------------------------------------------- module DocTypes
+
+
+# masters ERPNext files under its "Setup" module, listed with the modules that use them
+MODULE_MASTERS = {
+	"Selling": ("Customer Group", "Quotation Lost Reason", "Sales Partner", "Sales Person", "Terms and Conditions", "Territory"),
+	"Buying": ("Supplier Group", "Terms and Conditions"),
+	"Stock": ("Brand", "Item Group", "UOM"),
+	"HR": ("Branch", "Department", "Designation", "Employee", "Employee Group", "Holiday List"),
+}
+
+
+def _module_doctypes(module) -> dict:
+	"""{"main": [...], "masters": [...]} of a module, by name (cached per request, not yet permission-checked).
+
+	Main: submittable, or "Document" in the DocType's Document Type. Masters: the other ones that are "Setup" or
+	have no type. Left out: child tables, singles (settings), virtual DocTypes, "System" / "Other" types,
+	ledgers and records people cannot create (unless submittable, like Proforma Invoice)."""
+	cache = _local_cache("dock_menu_module_doctypes")
+	if module not in cache:
+		out = {"main": [], "masters": []}
+		meta = frappe.get_meta("DocType")
+		fields = ["name"] + [f for f in ("is_submittable", "document_type", "in_create", "is_virtual") if meta.has_field(f)]
+		for d in frappe.get_all("DocType", filters={"module": module, "istable": 0, "issingle": 0}, fields=fields, order_by="name asc"):
+			kind = d.get("document_type") or ""
+			if d.get("is_virtual") or d.name.endswith("Ledger Entry"):
+				continue
+			if d.get("is_submittable") or (kind == "Document" and not d.get("in_create")):
+				out["main"].append(d.name)
+			elif kind in ("", "Setup") and not d.get("in_create"):
+				out["masters"].append(d.name)
+		extra = [dt for dt in MODULE_MASTERS.get(module, ()) if frappe.db.exists("DocType", dt)]
+		out["masters"] = sorted(set(out["masters"]) | set(extra))
+		cache[module] = out
+	return cache[module]
+
+
+def _module_owns_doctypes(module) -> bool:
+	if not module or module == APP_MODULE:
+		return False
+	cache = _local_cache("dock_menu_doctype_modules")
+	if "all" not in cache:
+		cache["all"] = set(frappe.get_all("DocType", filters={"istable": 0}, pluck="module", distinct=True))
+	return module in cache["all"]
+
+
+def _modules_of_links(blocks) -> list[str]:
+	"""Modules of the DocTypes linked in a menu, most used first; framework modules (Core, Desk…) are left out."""
+	counts = {}
+
+	def walk(links):
+		for l in links:
+			if l.get("type") == "section":
+				walk(l.get("items") or [])
+			elif l.get("type") == "link":
+				if l.get("link_type") == "doctype":
+					mod = frappe.db.get_value("DocType", l["link_to"], "module")
+					if _module_owns_doctypes(mod) and mod not in MODULE_HEADING:
+						counts[mod] = counts.get(mod, 0) + 1
+				walk(l.get("children") or [])
+
+	walk(blocks or [])
+	return sorted(counts, key=lambda m: -counts[m])
+
+
+def _workspace_links(w) -> list[dict]:
+	if _is_v14():
+		return _v14_blocks(w, children=False)
+	return _auto_menu({"key": w["name"], "label": w["title"], "workspace": w["name"], "route": _ws_route(w)})["blocks"]
+
+
+def _workspace_modules(w) -> list[str]:
+	"""Modules whose DocTypes belong in this workspace's menu: its own module; for a module that only groups
+	workspaces (HRMS v16 "Leaves", whose DocTypes are in "HR") the one most of its links are in; and for a
+	workspace of no module or of this app (Operations) every module it links to."""
+	module = w.get("module")
+	bundled = (_v14_bundle().get(w.get("name")) or _v14_bundle().get(w.get("title")) or {}).get("module") if _is_v14() else None
+	for mod in (module, bundled):
+		if _module_owns_doctypes(mod):
+			return [mod]
+	mods = _modules_of_links(_workspace_links(w))
+	return mods if not module or module == APP_MODULE else mods[:1]
+
+
+def _menu_workspaces(item) -> list[dict]:
+	"""The workspaces a dock icon holds: its own (or its app's members) and all their sub-workspaces."""
+	v14 = _is_v14()
+	rows = _v14_pages() if v14 else list(_allowed_workspaces().values())
+	by_name = {r["name"]: r for r in rows}
+	todo = [m["workspace"] for m in item.get("members") or []] or [item.get("workspace")]
+	out, seen = [], set()
+	while todo:
+		w = by_name.get(todo.pop(0))
+		if not w or w["name"] in seen:
+			continue
+		seen.add(w["name"])
+		out.append(w)
+		kids = _v14_children(w) if v14 else [r for r in rows if r.get("parent_page") == w["title"]]
+		todo.extend(k["name"] for k in kids)
+	return out
+
+
+def _module_sections(item, blocks=None) -> list[dict]:
+	"""One "Main Documents" and one "Masters" section per module of this menu, with what the user may open."""
+	modules = []
+	for w in _menu_workspaces(item):
+		modules.extend(m for m in _workspace_modules(w) if m not in modules)
+	if not modules and not item.get("workspace"):  # a dock icon with only a Workspace Sidebar
+		modules = _modules_of_links(blocks)
+	sections = []
+	for module in modules:
+		rows = _module_doctypes(module)
+		for kind, label, icon in (("main", _("Main Documents"), "file-text"), ("masters", _("Masters"), "database")):
+			links = [_link(_(dt), "doctype", dt, checked=True) for dt in rows[kind] if _permitted("doctype", dt)]
+			links = [l for l in links if l]
+			if links:
+				sections.append({"type": "section", "label": f"{_(module)} · {label}" if len(modules) > 1 else label,
+					"icon": icon, "collapsible": 1, "keep_closed": 0, "items": links})
+	return sections
+
+
+def _with_module_sections(menu, item) -> dict:
+	menu["blocks"] = list(menu.get("blocks") or []) + _module_sections(item, menu.get("blocks"))
+	return menu
+
+
 # ----------------------------------------------------------------------------- public API
 
 
@@ -1719,7 +1845,7 @@ def get_layout(key: str):
 	item = next((i for i in _dock_items() if i["key"] == key), None)
 	if not item:
 		frappe.throw(_("Menu {0} is not available").format(key))
-	m = _auto_menu(item)
+	m = _with_module_sections(_auto_menu(item), item)
 	return {**base, "exists": 0, "menu_title": m["title"], "entries": _entries_of(m["blocks"])}
 
 
@@ -2113,7 +2239,13 @@ def get_workspace_layout(workspace: str):
 	# a dashboard page (charts / number cards / custom blocks, no link cards) opens as it is
 	kinds = {b.get("type") for b in content}
 	if kinds & {"chart", "number_card", "custom_block"} and "card" not in kinds:
-		return {"dashboard": 1, "route": _ws_route(ws)}
+		# its module's Main Documents / Masters need a menu page: the dashboard is the first link there
+		item = next((i for i in _dock_items() if i.get("workspace") == workspace and not i.get("members")), None)
+		if not item or not _module_sections(item):
+			return {"dashboard": 1, "route": _ws_route(ws)}
+		dashboard = _link(_("Dashboard"), "workspace", workspace, icon="layout-dashboard", checked=True)
+		dashboard["route"] = _ws_route(ws)
+		return {"title": _(doc.get("title") or doc.name), "blocks": [dashboard] + _menu(item)["blocks"]}
 	order, heads, head, cards_head = {}, {}, None, None
 	for b in content:
 		t, d = b.get("type"), b.get("data") or {}
@@ -2152,7 +2284,7 @@ def get_workspace_layout(workspace: str):
 	cards = [c for c in cards if c["items"]]
 	if not shortcuts and not cards:
 		return {}
-	return {"title": _(doc.get("title") or doc.name), "blocks": shortcuts + cards,
+	return {"title": _(doc.get("title") or doc.name), "blocks": shortcuts + cards + _module_sections({"workspace": workspace}),
 		"cards_head": _(cards_head) if cards_head else None}
 
 
