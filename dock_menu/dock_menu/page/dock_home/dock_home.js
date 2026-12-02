@@ -204,7 +204,7 @@ function draw_menu(page, it, m) {
 			<div class="dmh-mgrid">${cards.map((c, i) => card_html(page, c, i, true)).join("")}</div>
 			${!quick.length && !cards.length ? `<div class="dmh-empty">${__("Nothing in this menu yet.")}</div>` : ""}
 		</div>`);
-	page.$dmh.find(".dmh-mcard[data-lazy]").each((i, el) => load_card(page, el));
+	load_cards(page, page.$dmh.find(".dmh-mcard[data-lazy]"));
 	paint_cards(page);
 	paint_quick(page, quick);
 	if (by_module) group_quick(page, quick);
@@ -362,30 +362,46 @@ function card_html(page, c, i, split) {
 	</article>`;
 }
 
-// a sub-workspace card: fetch its menu, then replace the card with its cards
-function load_card(page, el) {
-	const c = page.cards[+$(el).data("card")];
-	if (!c || !c.lazy) return;
+// sub-workspace cards: fetch their menus in ONE request per level (not one per card, which
+// flooded the server with parallel requests), then replace each card with its cards
+function load_cards(page, els) {
 	const key = page.ws_key;
-	DM().submenu(c.lazy.ws, c.lazy.own).then((kids) => {
-		if (page.ws_key !== key) return;
-		const node = { ...c.lazy, lazy: 0, children: kids || [] };
-		const parts = node_cards(node, c.eyebrow).filter((x) => x.lazy || leaves(x.links) || (x.links || []).length);
-		if (!parts.length) {
-			const why = DM().is_manager && DM().is_manager()
-				? ` · <a href="#" class="dmh-why" data-ws="${dmh_esc(c.lazy.ws)}">${__("Why?")}</a>` : "";
-			return $(el).find(".dmh-mlinks").html(`<li class="dmh-mnote">${__("Nothing in this menu")}${why}</li>`);
-		}
-		const html = parts.map((p) => {
-			page.cards.push(p);
-			return card_html(page, p, page.cards.length - 1, true);
-		}).join("");
-		const $new = $(html);
-		$(el).replaceWith($new);
-		paint_cards(page);
-		$new.filter("[data-lazy]").each((i, x) => load_card(page, x));
-		filter_view(page);
-	}).catch(() => $(el).find(".dmh-mlinks").html(`<li class="dmh-mnote">${__("Could not load this menu")}</li>`));
+	const jobs = $(els).toArray()
+		.map((el) => ({ el, c: page.cards[+$(el).data("card")] }))
+		.filter((j) => j.c && j.c.lazy);
+	if (!jobs.length) return;
+	const fail = (els) => $(els).find(".dmh-mlinks").html(`<li class="dmh-mnote">${__("Could not load this menu")}</li>`);
+	const groups = {};
+	jobs.forEach((j) => (groups[j.c.lazy.own ? 1 : 0] = groups[j.c.lazy.own ? 1 : 0] || []).push(j));
+	Object.entries(groups).forEach(([own, list]) => {
+		const dm = DM();
+		const fetch = dm.submenus
+			? dm.submenus(list.map((j) => j.c.lazy.ws), +own)
+			: list.reduce((p, j) => p.then((o) => dm.submenu(j.c.lazy.ws, +own).then((k) => ((o[j.c.lazy.ws] = k), o))), Promise.resolve({}));
+		fetch.then((by_ws) => {
+			if (page.ws_key !== key) return;
+			let $next = $();
+			list.forEach(({ el, c }) => {
+				const node = { ...c.lazy, lazy: 0, children: (by_ws || {})[c.lazy.ws] || [] };
+				const parts = node_cards(node, c.eyebrow).filter((x) => x.lazy || leaves(x.links) || (x.links || []).length);
+				if (!parts.length) {
+					const why = DM().is_manager && DM().is_manager()
+						? ` · <a href="#" class="dmh-why" data-ws="${dmh_esc(c.lazy.ws)}">${__("Why?")}</a>` : "";
+					return $(el).find(".dmh-mlinks").html(`<li class="dmh-mnote">${__("Nothing in this menu")}${why}</li>`);
+				}
+				const html = parts.map((p) => {
+					page.cards.push(p);
+					return card_html(page, p, page.cards.length - 1, true);
+				}).join("");
+				const $new = $(html);
+				$(el).replaceWith($new);
+				$next = $next.add($new.filter("[data-lazy]"));
+			});
+			paint_cards(page);
+			filter_view(page);
+			load_cards(page, $next);
+		}).catch(() => fail(list.map((j) => j.el)));
+	});
 }
 
 function open_link(page, l) {

@@ -46,7 +46,31 @@
 	};
 	const esc = (s) => frappe.utils.escape_html(s == null ? "" : String(s));
 	const icon = (name, size = "sm") => (name ? frappe.utils.icon(name, size) : "");
-	const call = (m, args, type = "GET") => frappe.xcall(API + m, args || {}, type);
+	// at most MAX_CALLS requests in flight, and identical GET requests share one promise,
+	// so opening a big menu never floods the server ("Too many connections")
+	const MAX_CALLS = 3;
+	const Q = { running: 0, waiting: [], inflight: {} };
+	const pump = () => {
+		while (Q.running < MAX_CALLS && Q.waiting.length) {
+			const job = Q.waiting.shift();
+			Q.running++;
+			Promise.resolve()
+				.then(job.run)
+				.then(job.resolve, job.reject)
+				.finally(() => {
+					Q.running--;
+					pump();
+				});
+		}
+	};
+	const queued = (run) => new Promise((resolve, reject) => (Q.waiting.push({ run, resolve, reject }), pump()));
+	const call = (m, args, type = "GET") => {
+		const run = () => frappe.xcall(API + m, args || {}, type);
+		if (type !== "GET") return queued(run);
+		const k = m + "?" + JSON.stringify(args || {});
+		if (Q.inflight[k]) return Q.inflight[k];
+		return (Q.inflight[k] = queued(run).finally(() => delete Q.inflight[k]));
+	};
 	const hash = (s) => {
 		let h = 0;
 		for (const ch of s || "") h = (h * 31 + ch.charCodeAt(0)) >>> 0;
@@ -315,7 +339,7 @@
 		{ fieldname: "entry_type", fieldtype: "Select", label: __("Type"), options: "Link\nSection\nSub-workspace\nSpacer", default: "Link", in_list_view: 1, columns: 1, reqd: 1 },
 		{ fieldname: "label", fieldtype: "Data", label: __("Label"), in_list_view: 1, columns: 2 },
 		{ fieldname: "link_type", fieldtype: "Select", label: __("Link Type"), options: "\nDocType\nReport\nPage\nDashboard\nURL\nWorkspace", in_list_view: 1, columns: 1 },
-		{ fieldname: "link_to", fieldtype: "Data", label: __("Link To"), in_list_view: 1, columns: 2, description: __("Name of the DocType / Report / Page / Dashboard / Workspace") },
+		{ fieldname: "link_to", fieldtype: "Dynamic Link", options: "link_type", label: __("Link To"), in_list_view: 1, columns: 2, description: __("Name of the DocType / Report / Page / Dashboard / Workspace") },
 		{ fieldname: "workspace", fieldtype: "Link", options: "Workspace", label: __("Sub-workspace"), in_list_view: 1, columns: 1 },
 		{ fieldname: "url", fieldtype: "Data", label: __("URL") },
 		{ fieldname: "icon", fieldtype: "Data", label: __("Icon"), description: __("Lucide icon name, e.g. users, file-text") },
@@ -334,6 +358,53 @@
 		if (S.active) select(S.active);
 		$(document).trigger("dock_menu:changed"); // the Home page reloads its cards
 	};
+	// editor: pick a DocType / Report / Page (with search) and drop it into a section of the menu
+	const add_link_dialog = (editor, rows) => {
+		const grid = editor.fields_dict.entries.grid;
+		const all = () => (grid.get_data() || []).slice().sort((a, b) => (a.idx || 0) - (b.idx || 0));
+		const sections = all().filter((e) => e.entry_type === "Section").map((e) => e.label).filter(Boolean);
+		const TOP = __("(Top level, not in a section)");
+		const d = new frappe.ui.Dialog({
+			title: __("Add to menu"),
+			fields: [
+				{ fieldname: "link_type", fieldtype: "Select", label: __("Type"), options: "DocType\nReport\nPage\nDashboard", default: "DocType", reqd: 1,
+					onchange: () => d.set_value("link_to", "") },
+				{ fieldname: "link_to", fieldtype: "Dynamic Link", options: "link_type", label: __("Link To"), reqd: 1,
+					onchange: () => {
+						const v = d.get_value("link_to");
+						if (v && !d.get_value("label")) d.set_value("label", __(v));
+					} },
+				{ fieldname: "label", fieldtype: "Data", label: __("Label") },
+				{ fieldname: "section", fieldtype: "Select", label: __("Section"), options: [...sections, TOP].join("\n"), default: sections[sections.length - 1] || TOP },
+				{ fieldname: "icon", fieldtype: "Data", label: __("Icon"), description: __("Optional Lucide icon name, e.g. users, file-text") },
+				{ fieldname: "new_tab", fieldtype: "Check", label: __("Open in new tab") },
+			],
+			primary_action_label: __("Add"),
+			primary_action: (v) => {
+				const list = all();
+				const in_sec = v.section && v.section !== TOP;
+				// after the last row of the chosen section, else at the end
+				let at = list.length;
+				if (in_sec) {
+					const s = list.findIndex((e) => e.entry_type === "Section" && e.label === v.section);
+					if (s >= 0) {
+						at = s + 1;
+						while (at < list.length && list[at].entry_type !== "Section" && list[at].in_section) at++;
+					}
+				}
+				const row = { entry_type: "Link", link_type: v.link_type, link_to: v.link_to, label: v.label || v.link_to,
+					icon: v.icon || "", in_section: in_sec ? 1 : 0, hidden: 0, new_tab: v.new_tab ? 1 : 0 };
+				list.splice(at, 0, row);
+				rows.length = 0;
+				list.forEach((e, i) => rows.push({ ...e, idx: i + 1, name: e.name || `row-new-${Date.now()}-${i}` }));
+				grid.df.data = rows;
+				grid.refresh();
+				d.hide();
+				frappe.show_alert({ message: __("{0} added. Save to apply.", [row.label]), indicator: "green" });
+			},
+		});
+		d.show();
+	};
 	const open_editor = (key) => {
 		call("get_layout", { key }).then((r) => {
 			const rows = (r.entries || []).map((e, i) => ({ ...e, idx: i + 1, name: `row-${i + 1}` }));
@@ -347,6 +418,7 @@
 					{ fieldname: "help", fieldtype: "HTML", options: `<div class="text-muted small">${__(
 						"Drag rows to reorder. A Section starts a collapsible group; rows below it with \"In section\" ticked belong to it. Sub-workspace rows expand into that workspace's menu. Users only see links they have permission to open."
 					)}<br><b>${__("Changes apply only to you.")}</b>${r.mine ? ` ${__("You have edited this menu; Reset brings back the standard one.")}` : ""}</div>` },
+					{ fieldname: "add_link", fieldtype: "Button", label: __("Add DocType / Report / Page"), click: () => add_link_dialog(d, rows) },
 					{ fieldname: "entries", fieldtype: "Table", label: __("Entries"), cannot_add_rows: false, in_place_edit: false, data: rows,
 						get_data: () => rows, fields: ENTRY_FIELDS },
 				],
@@ -1045,6 +1117,24 @@
 		submenu: (ws, own) => {
 			const ck = ws + (own ? "|own" : "");
 			return S.sub[ck] ? Promise.resolve(S.sub[ck]) : call("get_submenu", { workspace: ws, own_only: own ? 1 : 0 }).then((r) => (S.sub[ck] = r || []));
+		},
+		// several sub-workspaces in one request: resolves to { ws: items }
+		submenus: (list, own) => {
+			const suffix = own ? "|own" : "";
+			const out = {};
+			const need = [...new Set(list || [])].filter((ws) => {
+				if (S.sub[ws + suffix]) out[ws] = S.sub[ws + suffix];
+				return !S.sub[ws + suffix];
+			});
+			if (!need.length) return Promise.resolve(out);
+			return call("get_submenus", { workspaces: JSON.stringify(need), own_only: own ? 1 : 0 }).then((r) => {
+				need.forEach((ws) => {
+					const kids = (r || {})[ws];
+					if (kids) S.sub[ws + suffix] = kids;
+					out[ws] = kids || [];
+				});
+				return out;
+			});
 		},
 		route_options: (l) => route_options_of(l),
 		can_edit: () => !!(S.cfg && S.cfg.can_edit),

@@ -1709,6 +1709,25 @@ def get_submenu(workspace: str, own_only: int = 0):
 
 
 @frappe.whitelist()
+def get_submenus(workspaces: str | list, own_only: int = 0):
+	"""Menus of several sub-workspaces in ONE request (the Home page used to fire one request per
+	card at once, which exhausted DB / worker connections). Returns {workspace: items | None}."""
+	settings = _settings()
+	if not _enabled(settings):
+		frappe.throw(_("Dock menu is not enabled for you"), frappe.PermissionError)
+	if isinstance(workspaces, str):
+		workspaces = frappe.parse_json(workspaces) or []
+	own = bool(int(own_only or 0))
+	out = {}
+	for ws in list(dict.fromkeys(workspaces))[:100]:
+		try:
+			out[ws] = _submenu(ws, own)
+		except frappe.PermissionError:
+			out[ws] = None
+	return out
+
+
+@frappe.whitelist()
 def get_search_index():
 	"""Every link the user may open, across all dock icons and their sub-workspaces, for the sidebar search.
 
