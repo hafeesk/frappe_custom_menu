@@ -2245,6 +2245,14 @@ def get_workspace_layout(workspace: str):
 
 	if not workspace or not frappe.db.exists("Workspace", workspace):
 		return {}
+	# an edited menu (Edit menu, yours or shared) wins: return nothing so the page draws the dock's menu
+	keys = {workspace, "ws:" + workspace}
+	try:
+		keys |= {i.get("key") for i in _dock_items() if i.get("workspace") == workspace and i.get("key")}
+	except Exception:
+		pass
+	if any(_layout(k) for k in keys):
+		return {}
 	ws = _allowed_workspaces().get(workspace)
 	if not ws and _is_v14():
 		ws = next((w for w in _v14_pages() if w["name"] == workspace and not w.get("container")), None)
