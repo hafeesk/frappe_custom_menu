@@ -153,7 +153,7 @@
 		$(`<div id="dm-shell"><nav id="dm-dock" aria-label="${__("Apps")}">
 			${NO_PANEL ? `<button class="btn-reset dm-dock-btn dm-mini" aria-pressed="false" data-tip="${__("Minimize menu")} (Ctrl+B)" aria-label="${__("Minimize menu")}">
 				<span class="dm-dock-ic dm-mini-ic"></span>${lab(__("Minimize"))}</button>` : ""}
-			${NO_PANEL ? "" : `<a class="dm-dock-btn dm-home" href="${esc(c.home_route || "/desk")}" data-tip="${__("Home")}" aria-label="${__("Home")}"><span class="dm-dock-ic">${icon("house", "md")}</span>${lab(__("Home"))}</a>`}
+			${NO_PANEL && c.landing_page === "Last used workspace" ? "" : `<a class="dm-dock-btn dm-home" href="${esc(NO_PANEL ? HOME : c.home_route || "/desk")}" data-tip="${__("Home")}" aria-label="${__("Home")}"><span class="dm-dock-ic">${icon("house", "md")}</span>${lab(__("Home"))}</a>`}
 			${c.show_search ? tool("dm-search", "search", __("Search") + " (Ctrl+K)", "", __("Search")) : ""}
 			<button class="btn-reset dm-dock-btn dm-show" data-tip="${__("Show menu")} (Ctrl+B)" aria-label="${__("Show menu")}">${ICON_SHOW}</button>
 			<div class="dm-dock-items" role="list"></div>
@@ -729,8 +729,8 @@
 	// no Home page: the desk opens straight onto a workspace's menu (the last one used, else the first)
 	const landing_item = () => S.items.find((x) => x.key === (S.active || store(KEY_ACTIVE))) || S.items[0];
 	const landing_route = () => {
-		if (NO_PANEL) return landing_item() ? ws_route(landing_item().key) : null;
 		if (home_page_mode()) return HOME;
+		if (NO_PANEL) return landing_item() ? ws_route(landing_item().key) : null;
 		if (is_v14()) return (last_ws() || landing_list()[0] || {}).route || null;
 		const it = S.items.find((x) => x.key === S.active) || S.items[0];
 		if (!it) return null;
@@ -764,7 +764,7 @@
 	const use_landing = () => !!S.cfg && S.cfg.settings.open_workspace_on_desk !== 0 && home_is_default();
 	const to_landing = (path) => {
 		// /desk already draws the Home page (boot home_page)
-		if (!NO_PANEL && home_page_mode() && frappe.boot && frappe.boot.home_page === "dock-home" && (path === "/desk" || path === "/app")) return false;
+		if (home_page_mode() && frappe.boot && frappe.boot.home_page === "dock-home" && (path === "/desk" || path === "/app")) return false;
 		const r = landing_route();
 		if (!r || r.replace(/\/+$/, "") === path) return false;
 		if (!is_mobile()) set_collapsed(false, false); // show the menu of that workspace
@@ -803,7 +803,7 @@
 		if (is_mobile()) set_collapsed(true, false);
 		const path = path_now();
 		if (is_v14()) register_pages();
-		if ((is_desk_home(path) || (NO_PANEL && path === HOME)) && (NO_PANEL || use_landing()) && to_landing(path)) return;
+		if ((is_desk_home(path) || (NO_PANEL && path === HOME && !home_page_mode())) && (NO_PANEL || use_landing()) && to_landing(path)) return;
 		end_boot();
 		if (is_v14()) {
 			const page = landing_list().find((p) => path === p.route.replace(/\/+$/, ""));

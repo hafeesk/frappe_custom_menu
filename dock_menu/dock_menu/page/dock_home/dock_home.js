@@ -69,8 +69,10 @@ function render(page) {
 				<div class="dmh-results" hidden></div>
 			</div>
 		</header>
+		<section class="dmh-mods"></section>
 		<section class="dmh-recent-wrap"></section>
 		<section class="dmh-view"></section>`);
+	render_modules(page);
 	page.view = null;
 	bind(page);
 	refresh_view(page);
@@ -127,6 +129,32 @@ function refresh_view(page) {
 			});
 		});
 	}).catch(() => $v.html(`<div class="dmh-empty">${__("Could not load this menu")}</div>`));
+}
+
+// Home: one card per module with its main masters, transactions and reports (only what the user may open)
+function render_modules(page) {
+	const mods = (page.data && page.data.modules) || [];
+	const $w = page.$dmh.find(".dmh-mods");
+	page.home_links = [];
+	if (!mods.length) return $w.empty();
+	const hlink = (l) => {
+		page.home_links.push(l);
+		return `<li><a class="dmh-mlink dmh-hlink" href="${dmh_esc(l.route || "#")}" data-hl="${page.home_links.length - 1}" ${l.new_tab ? 'target="_blank" rel="noopener"' : ""}>
+			<span class="dmh-li-icon">${dmh_link_icon(l)}</span><span class="dmh-li-label">${dmh_esc(l.label)}</span></a></li>`;
+	};
+	const part = (title, links) => (links && links.length ? `<li class="dmh-msplit">${title}</li>${links.map(hlink).join("")}` : "");
+	$w.html(`<div class="dmh-mgrid dmh-home-grid">${mods.map((m, i) => {
+		const [color, ic] = card_style({ title: m.label }, i);
+		const n = (m.masters || []).length + (m.transactions || []).length + (m.reports || []).length;
+		return `<article class="dmh-mcard" style="${mod_css(color)}">
+			<header class="dmh-mcard-head">
+				<span class="dmh-mcard-icon">${dmh_icon(ic || "layout-grid")}</span>
+				<span class="dmh-mcard-title"><b>${dmh_esc(m.label)}</b></span>
+				<span class="dmh-mcard-count">${n}</span>
+			</header>
+			<ul class="dmh-mlinks">${part(__("Masters"), m.masters)}${part(__("Transactions"), m.transactions)}${part(__("Reports"), m.reports)}</ul>
+		</article>`;
+	}).join("")}</div>`);
 }
 
 function render_recent(page) {
@@ -450,10 +478,17 @@ function filter_view(page) {
 function bind(page) {
 	const $m = page.$dmh;
 	$m.off(); // render() runs again after every edit: no duplicate handlers
-	$m.on("click", ".dmh-mlink", function (e) {
+	$m.on("click", ".dmh-mlink:not(.dmh-hlink)", function (e) {
 		if (e.ctrlKey || e.metaKey || $(this).attr("target") === "_blank") return;
 		e.preventDefault();
 		open_link(page, (page.flat || [])[+$(this).data("li")]);
+	});
+	$m.on("click", ".dmh-hlink", function (e) {
+		if (e.ctrlKey || e.metaKey || $(this).attr("target") === "_blank") return;
+		e.preventDefault();
+		e.stopImmediatePropagation();
+		const l = (page.home_links || [])[+$(this).data("hl")];
+		if (l && l.route) frappe.set_route(l.route);
 	});
 	$m.on("click", ".dmh-msub-btn", function (e) {
 		e.preventDefault();

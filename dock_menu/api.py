@@ -2050,7 +2050,77 @@ def get_home():
 		cards.append({k: it.get(k) for k in ("key", "label", "icon", "abbr", "color", "image", "route")}
 			| {"links": links, "subs": subs[:8], "more_subs": max(0, len(subs) - 8), "count": count})
 	return {"enabled": 1, "full_name": full, "first_name": full.split(" ")[0], "subtitle": _subtitle(settings), "cards": cards,
-		"is_manager": int(MANAGER in frappe.get_roles()), "can_edit": int(_can_edit())}
+		"modules": _home_modules(), "is_manager": int(MANAGER in frappe.get_roles()), "can_edit": int(_can_edit())}
+
+
+# Home page: the main masters, transactions and reports of each module. Entries that do not exist on the
+# site, or that the user may not open (DocType read / Report / Page permission), are left out, and so is a
+# module with nothing left. A name may be "Label|Target" and a DocType may end in "@Tree" for its tree view.
+HOME_MODULES = [
+	("Sales", {
+		"masters": ["Customer", "Item", "Price List", "Sales Person", "Customer Group@Tree", "Territory@Tree"],
+		"transactions": ["Quotation", "Sales Order", "Delivery Note", "Sales Invoice", "POS Invoice"],
+		"reports": ["Sales Analytics", "Sales Register", "Accounts Receivable", "Customer Ledger Summary",
+			"Sales Person-wise Transaction Summary", "Gross Profit"],
+	}),
+	("Purchase", {
+		"masters": ["Supplier", "Supplier Group@Tree", "Item"],
+		"transactions": ["Material Request", "Request for Quotation", "Supplier Quotation", "Purchase Order",
+			"Purchase Receipt", "Purchase Invoice"],
+		"reports": ["Purchase Analytics", "Purchase Register", "Accounts Payable", "Supplier Ledger Summary",
+			"Purchase Order Analysis"],
+	}),
+	("Stock", {
+		"masters": ["Item", "Item Group@Tree", "Warehouse@Tree", "Batch", "Serial No", "UOM"],
+		"transactions": ["Stock Entry", "Stock Reconciliation", "Material Request", "Pick List"],
+		"reports": ["Stock Balance", "Stock Ledger", "Stock Projected Qty", "Stock Ageing"],
+	}),
+	("Accounts", {
+		"masters": ["Chart of Accounts|Account@Tree", "Cost Center@Tree", "Bank Account", "Mode of Payment"],
+		"transactions": ["Journal Entry", "Payment Entry", "Sales Invoice", "Purchase Invoice"],
+		"reports": ["General Ledger", "Trial Balance", "Balance Sheet", "Profit and Loss Statement", "Cash Flow"],
+	}),
+	("HR", {
+		"masters": ["Employee", "Department@Tree", "Designation", "Holiday List", "Leave Type"],
+		"transactions": ["Attendance", "Leave Application", "Expense Claim", "Employee Advance", "Salary Slip", "Payroll Entry"],
+		"reports": ["Monthly Attendance Sheet", "Employee Leave Balance", "Salary Register"],
+	}),
+	("Manufacturing", {
+		"masters": ["BOM", "Workstation", "Operation", "Routing"],
+		"transactions": ["Production Plan", "Work Order", "Job Card"],
+		"reports": ["BOM Stock Report", "Work Order Summary", "Production Planning Report"],
+	}),
+	("Projects", {
+		"masters": ["Project", "Activity Type"],
+		"transactions": ["Task", "Timesheet"],
+		"reports": ["Project Summary", "Daily Timesheet Summary"],
+	}),
+	("Assets", {
+		"masters": ["Asset Category", "Location@Tree"],
+		"transactions": ["Asset", "Asset Movement", "Asset Repair"],
+		"reports": ["Fixed Asset Register", "Asset Depreciation Ledger"],
+	}),
+]
+
+
+def _home_modules() -> list[dict]:
+	out = []
+	for module, groups in HOME_MODULES:
+		mod = {"label": _(module)}
+		for group, names in groups.items():
+			lt = "report" if group == "reports" else "doctype"
+			links = []
+			for n in names:
+				label, _sep, target = n.partition("|")
+				target = target or label
+				target, _sep, view = target.partition("@")
+				l = _link(_(label.split("@")[0]), lt, target, doc_view=view or None)
+				if l:
+					links.append(l)
+			mod[group] = links
+		if any(mod[g] for g in groups):
+			out.append(mod)
+	return out
 
 
 

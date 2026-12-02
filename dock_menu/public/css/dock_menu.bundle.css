@@ -528,7 +528,9 @@ body.dm-dock-mini #dm-dock .dm-user-menu { right: auto; width: 230px; }
 @media (max-width: 767px) { #dm-dock .dm-mini { display: none; } }
 
 /* workspace page (/desk/dock-home/<workspace>): menu items first, no greeting / search / recently opened */
-.dmh.dmh-on-ws > .dmh-hero, .dmh.dmh-on-ws > .dmh-recent-wrap { display: none !important; }
+.dmh.dmh-on-ws > .dmh-hero, .dmh.dmh-on-ws > .dmh-recent-wrap, .dmh.dmh-on-ws > .dmh-mods { display: none !important; }
+.dmh-mods:not(:empty) { margin-bottom: 30px; }
+.dmh-home-grid { columns: 280px; }
 .dmh.dmh-on-ws > .dmh-view { margin-top: 0; padding-top: 4px; }
 
 /* workspace page: loose links filed under module headings (Selling, Buying, Stock…) */
