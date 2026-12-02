@@ -338,8 +338,21 @@
 	const ENTRY_FIELDS = [
 		{ fieldname: "entry_type", fieldtype: "Select", label: __("Type"), options: "Link\nSection\nSub-workspace\nSpacer", default: "Link", in_list_view: 1, columns: 1, reqd: 1 },
 		{ fieldname: "label", fieldtype: "Data", label: __("Label"), in_list_view: 1, columns: 2 },
-		{ fieldname: "link_type", fieldtype: "Select", label: __("Link Type"), options: "\nDocType\nReport\nPage\nDashboard\nURL\nWorkspace", in_list_view: 1, columns: 1 },
-		{ fieldname: "link_to", fieldtype: "Dynamic Link", options: "link_type", label: __("Link To"), in_list_view: 1, columns: 2, description: __("Name of the DocType / Report / Page / Dashboard / Workspace") },
+		{ fieldname: "link_type", fieldtype: "Select", label: __("Link Type"), options: "\nDocType\nReport\nPage\nDashboard\nURL\nWorkspace", in_list_view: 1, columns: 1,
+			onchange: function () {
+				const row = this.grid_row || (this.doc && this.grid && this.grid.get_row && this.grid.get_row(this.doc.name));
+				const doc = this.doc || (row && row.doc);
+				if (!doc || !doc.link_to) return;
+				doc.link_to = "";
+				row && row.refresh_field ? row.refresh_field("link_to") : row && row.refresh && row.refresh();
+			} },
+		{ fieldname: "link_to", fieldtype: "Dynamic Link", options: "link_type", label: __("Link To"), in_list_view: 1, columns: 2,
+			description: __("Pick the DocType / Report / Page / Dashboard / Workspace (choose Link Type first)"),
+			// a table inside a dialog has no form: read the row's own Link Type, else Frappe looks for it on the dialog
+			get_options: (ctl) => {
+				const doc = (ctl && (ctl.doc || (ctl.grid_row && ctl.grid_row.doc))) || {};
+				return ["DocType", "Report", "Page", "Dashboard", "Workspace"].includes(doc.link_type) ? doc.link_type : "";
+			} },
 		{ fieldname: "workspace", fieldtype: "Link", options: "Workspace", label: __("Sub-workspace"), in_list_view: 1, columns: 1 },
 		{ fieldname: "url", fieldtype: "Data", label: __("URL") },
 		{ fieldname: "icon", fieldtype: "Data", label: __("Icon"), description: __("Lucide icon name, e.g. users, file-text") },
